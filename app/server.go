@@ -14,15 +14,15 @@ import (
 
 type metrics struct {
 	requests *prometheus.CounterVec
-	errors *prometheus.CounterVec
-	latency *prometheus.HistogramVec
+	errors   *prometheus.CounterVec
+	latency  *prometheus.HistogramVec
 }
 
 type server struct {
 	cfg Config
 	log *slog.Logger
 	reg *prometheus.Registry
-	m *metrics
+	m   *metrics
 }
 
 func newServer(cfg Config, log *slog.Logger) *server {

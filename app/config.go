@@ -6,10 +6,10 @@ import (
 )
 
 type Config struct {
-	Port string
+	Port     string
 	LogLevel string
-	Env string
-	Version string
+	Env      string
+	Version  string
 }
 
 func getenv(key, fallback string) string {
@@ -21,10 +21,10 @@ func getenv(key, fallback string) string {
 
 func loadConfig() Config {
 	return Config{
-		Port: getenv("PORT", "8080"),
+		Port:     getenv("PORT", "8080"),
 		LogLevel: getenv("LOG_LEVEL", "info"),
-		Env: getenv("ENVIRONMENT", "local"),
-		Version: getenv("APP_VERSION", version),
+		Env:      getenv("ENVIRONMENT", "local"),
+		Version:  getenv("APP_VERSION", version),
 	}
 }
 
