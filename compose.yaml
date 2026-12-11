@@ -1,0 +1,32 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        VERSION: ${APP_VERSION:-dev}
+    image: cottagehomecare-devops-assignment:${APP_VERSION:-dev}
+    ports:
+      - 8080:8080
+    environment:
+      PORT: 8080
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+    healthcheck:
+      test: [CMD, /home/app, --healthcheck]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: 0.5
+          memory: 128M
+        reservations:
+          cpus: 0.1
+          memory: 32M
