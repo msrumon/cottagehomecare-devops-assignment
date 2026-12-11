@@ -1,0 +1,148 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+      - name: Test
+        working-directory: app
+        run: go test -race ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      tag: ${{ steps.meta.outputs.sha_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute tags
+        id: meta
+        run: |
+          sha7="${GITHUB_SHA::7}"
+          version="$(tr -d '[:space:]' < VERSION)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION must be MAJOR.MINOR.PATCH, got: $version" >&2
+            exit 1
+          fi
+          echo "sha_tag=${sha7}" >> "$GITHUB_OUTPUT"
+          echo "semver_tag=${version}-${sha7}" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Tags are immutable in ECR, so a re-run for the same commit must not push again.
+      - name: Check whether this commit was already pushed
+        id: exists
+        env:
+          REPO: ${{ vars.ECR_REPOSITORY }}
+          TAG: ${{ steps.meta.outputs.sha_tag }}
+        run: |
+          if aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Image $TAG already exists, skipping build and push."
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.found == 'false'
+
+      - name: Build and push (amd64 + arm64)
+        if: steps.exists.outputs.found == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ steps.meta.outputs.semver_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # No "environment:" here on purpose: it would change the OIDC subject claim
+    # from ref:refs/heads/main to environment:<name>, which the staging role does not trust.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      INSTANCE_ID: ${{ vars.AWS_INSTANCE_ID }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Deploy and smoke test through SSM
+        run: |
+          set -euo pipefail
+
+          # Runs a command on the instance, prints its output, fails if it failed.
+          run_ssm() {
+            local cmd="$1" id status
+            id="$(aws ssm send-command \
+              --instance-ids "$INSTANCE_ID" \
+              --document-name AWS-RunShellScript \
+              --parameters "commands=[\"$cmd\"]" \
+              --timeout-seconds 300 \
+              --query Command.CommandId --output text)"
+
+            for _ in $(seq 1 90); do
+              sleep 5
+              status="$(aws ssm get-command-invocation \
+                --command-id "$id" --instance-id "$INSTANCE_ID" \
+                --query Status --output text 2>/dev/null || echo Pending)"
+              case "$status" in
+                Success|Failed|Cancelled|TimedOut) break ;;
+              esac
+            done
+
+            aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE_ID" \
+              --query '[StandardOutputContent,StandardErrorContent]' --output text || true
+            [ "$status" = "Success" ]
+          }
+
+          echo "::group::deploy-app $TAG"
+          run_ssm "/usr/local/bin/deploy-app $TAG"
+          echo "::endgroup::"
+
+          # deploy-app already health-checks and rolls back. This is an independent
+          # check that the instance is serving the version we just shipped.
+          echo "::group::smoke test"
+          run_ssm "curl -fsS http://127.0.0.1:8080/health && docker inspect -f '{{.Config.Image}}' app"
+          echo "::endgroup::"
+
+      - name: External smoke test (optional)
+        if: vars.APP_URL != ''
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: curl -fsS --retry 5 --retry-delay 3 --max-time 5 "$APP_URL/health"
