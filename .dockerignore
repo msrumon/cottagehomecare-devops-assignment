@@ -1,7 +1,9 @@
 .git/
 .github/
+docs/
 k8s/
 monitoring/
+scripts/
 terraform/
 .env
 .env.*
@@ -11,6 +13,4 @@ compose*.yaml
 LICENSE
 **/*.test
 coverage.out
-# docs
-# scripts
-# health_log.txt
+health_log.txt

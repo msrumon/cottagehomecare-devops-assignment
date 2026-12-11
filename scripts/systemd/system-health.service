@@ -5,8 +5,6 @@ Description=System health check (system_health.sh)
 Type=oneshot
 ExecStart=/usr/local/bin/system_health.sh --log-file /var/log/system_health/health_log.txt
 LogsDirectory=system_health
-# Exit 1 (warning) counts as success; exit 2 (critical) marks the unit failed
-# so it shows up in "systemctl --failed" and can be alerted on.
 SuccessExitStatus=1
 NoNewPrivileges=true
 PrivateTmp=true

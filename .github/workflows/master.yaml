@@ -103,7 +103,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Runs a command on the instance, prints its output, fails if it failed.
           run_ssm() {
             local cmd="$1" id status
             id="$(aws ssm send-command \
@@ -132,8 +131,6 @@ jobs:
           run_ssm "/usr/local/bin/deploy-app $TAG"
           echo "::endgroup::"
 
-          # deploy-app already health-checks and rolls back. This is an independent
-          # check that the instance is serving the version we just shipped.
           echo "::group::smoke test"
           run_ssm "curl -fsS http://127.0.0.1:8080/health && docker inspect -f '{{.Config.Image}}' app"
           echo "::endgroup::"
