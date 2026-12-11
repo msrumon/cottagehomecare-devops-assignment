@@ -1,0 +1,50 @@
+groups:
+  - name: devops-task
+    rules:
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: 'App instance {{ $labels.instance }} is down'
+          description: 'Prometheus has failed to scrape the app for over 1 minute.'
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_request_errors_total[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+          and sum(rate(http_requests_total[5m])) > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'More than 5% of requests are failing with 5xx'
+          description: '5xx ratio is {{ $value | humanizePercentage }} over the last 5 minutes.'
+
+      - alert: HostDiskUsageHigh
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs"}
+             / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs"}) * 100 > 80
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Disk {{ $labels.mountpoint }} is above 80% full'
+          description: 'Usage is {{ $value | printf "%.1f" }}%.'
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          container_memory_working_set_bytes{name!=""}
+            / (container_spec_memory_limit_bytes{name!=""} > 0) > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Container {{ $labels.name }} is using over 90% of its memory limit'
+          description: 'At {{ $value | humanizePercentage }} of the limit; an OOM kill is likely if it keeps growing.'
+
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'p95 request latency is above 500ms'
