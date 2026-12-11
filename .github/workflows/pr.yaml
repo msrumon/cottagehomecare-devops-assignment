@@ -1,0 +1,174 @@
+name: PR checks
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: cottagehomecare-devops-assignment
+  MIN_COVERAGE: '75'
+
+jobs:
+  app:
+    name: Go lint, tests and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Unit tests (race detector, coverage)
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Coverage report and minimum gate
+        run: |
+          go tool cover -func=coverage.out | tee coverage.txt
+          total=$(awk '/^total:/ { gsub("%", "", $3); print $3 }' coverage.txt)
+          {
+            echo "### Test coverage"
+            echo
+            echo "Total statement coverage: **${total}%** (minimum ${MIN_COVERAGE}%)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! awk -v t="$total" -v m="$MIN_COVERAGE" 'BEGIN { exit !(t >= m) }'; then
+            echo "Coverage ${total}% is below the ${MIN_COVERAGE}% minimum"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            app/coverage.out
+            app/coverage.txt
+
+  lint:
+    name: Dockerfile and shell lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck scripts/*.sh
+
+  config:
+    name: Validate compose and monitoring config
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker compose config
+        run: |
+          cp .env.example .env
+          docker compose -f compose.yaml -f compose.mon.yaml config --quiet
+
+      - name: Prometheus config and alert rules (promtool)
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v3.13.7 check config /etc/prometheus/prometheus.yaml
+
+      - name: Grafana dashboards are valid JSON
+        run: |
+          for f in monitoring/grafana/dashboards/*.json; do
+            echo "checking $f"
+            jq empty "$f"
+          done
+
+  image:
+    name: Build image, scan and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: pr-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (amd64, loaded into the local Docker daemon)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:${{ env.TAG }}
+          build-args: |
+            VERSION=${{ env.TAG }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The trivy-action tags were hijacked in March 2026, so this installs a
+      # release the advisory lists as safe and verifies its checksum instead.
+      - name: Install Trivy (pinned release, checksum verified)
+        env:
+          TRIVY_VERSION: '0.69.3'
+          TRIVY_SHA256: 'PASTE_SHA256_HERE'
+        run: |
+          if [ "$TRIVY_SHA256" = "PASTE_SHA256_HERE" ]; then
+            echo "Set TRIVY_SHA256 to the SHA-256 of trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+            exit 1
+          fi
+          curl -fsSL -o trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum --check --strict -
+          tar -xzf trivy.tar.gz trivy
+          sudo install -m 0755 trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: Trivy report (HIGH and CRITICAL, informational)
+        run: trivy image --no-progress --severity HIGH,CRITICAL --exit-code 0 "$IMAGE_NAME:$TAG"
+
+      - name: Trivy gate (fails the build on CRITICAL)
+        run: trivy image --no-progress --severity CRITICAL --exit-code 1 "$IMAGE_NAME:$TAG"
+
+      - name: Smoke test the image
+        run: |
+          docker run -d --name smoke -p 8080:8080 "$IMAGE_NAME:$TAG"
+          for _ in $(seq 1 20); do
+            if curl -fsS http://localhost:8080/health; then
+              echo
+              curl -fsS http://localhost:8080/ | grep -q "Hello from DevOps Task!"
+              docker stop smoke
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container never became healthy"
+          docker logs smoke
+          exit 1
