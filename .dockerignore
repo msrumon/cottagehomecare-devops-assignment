@@ -1,0 +1,16 @@
+.git/
+.github/
+k8s/
+monitoring/
+terraform/
+.env
+.env.*
+.gitignore
+compose*.yaml
+*.md
+LICENSE
+**/*.test
+coverage.out
+# docs
+# scripts
+# health_log.txt
