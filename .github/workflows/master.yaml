@@ -2,7 +2,7 @@ name: Build and deploy
 
 on:
   push:
-    branches: [main]
+    branches: [master]
 
 concurrency:
   group: deploy-staging
@@ -54,7 +54,6 @@ jobs:
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # Tags are immutable in ECR, so a re-run for the same commit must not push again.
       - name: Check whether this commit was already pushed
         id: exists
         env:
@@ -88,8 +87,6 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
-    # No "environment:" here on purpose: it would change the OIDC subject claim
-    # from ref:refs/heads/main to environment:<name>, which the staging role does not trust.
     permissions:
       contents: read
       id-token: write
