@@ -1,0 +1,99 @@
+#!/bin/bash
+
+set -uo pipefail
+
+export HOME=/root
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: deploy-app <image-tag>" >&2
+  exit 2
+fi
+
+NEW_TAG="$1"
+if ! [[ "$NEW_TAG" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+  echo "invalid image tag: $NEW_TAG" >&2
+  exit 2
+fi
+
+REGISTRY="${registry}"
+IMAGE="${repository_url}"
+STATE_DIR=/var/lib/app
+STATE_FILE="$STATE_DIR/current_tag"
+CONTAINER=app
+
+mkdir -p "$STATE_DIR"
+PREV_TAG=""
+if [ -f "$STATE_FILE" ]; then
+  PREV_TAG="$(cat "$STATE_FILE")"
+fi
+
+start_container() {
+  local tag="$1"
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker run -d \
+    --name "$CONTAINER" \
+    --restart unless-stopped \
+    --read-only \
+    --tmpfs /tmp \
+    --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --memory 128m \
+    --cpus 0.5 \
+    --publish "${app_port}:8080" \
+    --env LOG_LEVEL="${log_level}" \
+    --env ENVIRONMENT="${environment}" \
+    --env APP_VERSION="$tag" \
+    --log-driver awslogs \
+    --log-opt awslogs-region="${region}" \
+    --log-opt awslogs-group="${log_group}" \
+    --log-opt awslogs-stream="$(hostname)-$tag" \
+    "$IMAGE:$tag" >/dev/null
+}
+
+wait_healthy() {
+  local _
+  for _ in $(seq 1 20); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:${app_port}/health" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+echo "deploying $IMAGE:$NEW_TAG (previous: $${PREV_TAG:-none})"
+
+aws ecr get-login-password --region "${region}" |
+  docker login --username AWS --password-stdin "$REGISTRY" >/dev/null || {
+  echo "ECR login failed" >&2
+  exit 1
+}
+
+if ! docker pull "$IMAGE:$NEW_TAG"; then
+  echo "pull failed; the running version is untouched" >&2
+  exit 1
+fi
+
+start_container "$NEW_TAG"
+if wait_healthy; then
+  echo "$NEW_TAG" >"$STATE_FILE"
+  echo "deployed $NEW_TAG"
+  exit 0
+fi
+
+echo "$NEW_TAG did not become healthy" >&2
+docker logs --tail 30 "$CONTAINER" >&2 || true
+docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+
+if [ -n "$PREV_TAG" ]; then
+  echo "rolling back to $PREV_TAG" >&2
+  start_container "$PREV_TAG"
+  if wait_healthy; then
+    echo "rolled back to $PREV_TAG"
+  else
+    echo "rollback to $PREV_TAG is also unhealthy" >&2
+  fi
+else
+  echo "no previous version to roll back to" >&2
+fi
+exit 1

@@ -1,0 +1,15 @@
+#!/bin/bash
+
+set -euxo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+cat >/usr/local/bin/deploy-app <<'DEPLOY_APP_EOF'
+${deploy_script}
+DEPLOY_APP_EOF
+chmod 0755 /usr/local/bin/deploy-app
+
+%{ if initial_image_tag != "" ~}
+/usr/local/bin/deploy-app "${initial_image_tag}" || echo "initial deploy failed; CI will deploy"
+%{ endif ~}
