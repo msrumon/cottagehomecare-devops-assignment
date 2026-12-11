@@ -2,7 +2,7 @@ name: PR checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [master]
 
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
@@ -133,8 +133,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # The trivy-action tags were hijacked in March 2026, so this installs a
-      # release the advisory lists as safe and verifies its checksum instead.
       - name: Install Trivy (pinned release, checksum verified)
         env:
           TRIVY_VERSION: '0.69.3'
